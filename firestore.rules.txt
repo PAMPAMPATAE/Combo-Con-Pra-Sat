@@ -1,0 +1,47 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidGrid(grid) {
+      return grid is list && grid.size() == 9;
+    }
+
+    match /rooms/{roomId} {
+      allow read: if isSignedIn();
+
+      // Any signed-in player can create a room where they are the host
+      allow create: if isSignedIn()
+        && request.resource.data.hostUid == request.auth.uid
+        && request.resource.data.maxTurns == 9
+        && request.resource.data.turn >= 0
+        && request.resource.data.turn <= 9;
+
+      // Allow updates during active/lobby play while keeping maxTurns fixed at 9
+      allow update: if isSignedIn()
+        && request.resource.data.hostUid == resource.data.hostUid
+        && request.resource.data.maxTurns == 9
+        && request.resource.data.turn >= 0
+        && request.resource.data.turn <= 9;
+
+      allow delete: if false;
+
+      match /players/{playerId} {
+        allow read: if isSignedIn();
+
+        // Players can only create/update their own player document with valid non-negative stats
+        allow create, update: if isSignedIn()
+          && request.auth.uid == playerId
+          && request.resource.data.coins is int
+          && request.resource.data.coins >= 0
+          && request.resource.data.score is int
+          && isValidGrid(request.resource.data.grid);
+
+        allow delete: if false;
+      }
+    }
+  }
+}
