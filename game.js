@@ -1,18 +1,19 @@
-import { initializeApp } from "firebase/app";
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.0/firebase-app.js";
 import {
   getAuth,
   signInAnonymously,
   onAuthStateChanged
-} from "firebase/auth";
+} from "https://www.gstatic.com/firebasejs/11.0.0/firebase-auth.js";
 import {
   getFirestore,
+  collection,
   doc,
   getDoc,
   setDoc,
   onSnapshot,
   runTransaction,
   serverTimestamp
-} from "firebase/firestore";
+} from "https://www.gstatic.com/firebasejs/11.0.0/firebase-firestore.js";
 
 // Your Firebase configuration
 const firebaseConfig = {
@@ -120,7 +121,8 @@ function createInitialGameState(playerOrder) {
 }
 
 signInAnonymously(auth).catch((err) => {
-  el.authStatus.textContent = `Auth error: ${err.code}`;
+  console.error("Anonymous sign-in failed:", err);
+  el.authStatus.textContent = `Auth error: ${err.code || err.message}`;
 });
 
 onAuthStateChanged(auth, (user) => {
@@ -141,7 +143,11 @@ function getPlayerRef(roomId, uid) {
 }
 
 async function joinOrCreateRoom(isCreate) {
-  if (!currentUser) return alert("Still signing in to Firebase...");
+  if (!currentUser) {
+    alert("Still signing in to Firebase. Check if Anonymous sign-in is enabled in Firebase Console.");
+    return;
+  }
+
   const name = (el.playerName.value || "").trim() || `Player_${currentUser.uid.slice(0, 4)}`;
   let roomId = (el.roomCode.value || "").trim().toUpperCase();
 
@@ -150,57 +156,63 @@ async function joinOrCreateRoom(isCreate) {
     el.roomCode.value = roomId;
   }
 
-  const roomRef = getRoomRef(roomId);
-  const snap = await getDoc(roomRef);
+  try {
+    const roomRef = getRoomRef(roomId);
+    const snap = await getDoc(roomRef);
 
-  if (!snap.exists()) {
-    if (!isCreate) {
-      return alert("Room does not exist. Click Create Room first.");
-    }
-    await setDoc(roomRef, {
-      hostUid: currentUser.uid,
-      status: "lobby",
-      turn: 0,
-      maxTurns: 9,
-      turnOrder: [currentUser.uid],
-      activeIndex: 0,
-      castleMarket: [],
-      villageMarket: [],
-      castleDeck: [],
-      villageDeck: [],
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp()
-    });
-  } else {
-    await runTransaction(db, async (tx) => {
-      const rDoc = await tx.get(roomRef);
-      const data = rDoc.data();
-      const order = Array.isArray(data.turnOrder) ? data.turnOrder : [];
-      if (!order.includes(currentUser.uid) && order.length < 5) {
-        tx.update(roomRef, {
-          turnOrder: [...order, currentUser.uid],
-          updatedAt: serverTimestamp()
-        });
+    if (!snap.exists()) {
+      if (!isCreate) {
+        alert("Room does not exist. Click Create Room first.");
+        return;
       }
-    });
-  }
+      await setDoc(roomRef, {
+        hostUid: currentUser.uid,
+        status: "lobby",
+        turn: 0,
+        maxTurns: 9,
+        turnOrder: [currentUser.uid],
+        activeIndex: 0,
+        castleMarket: [],
+        villageMarket: [],
+        castleDeck: [],
+        villageDeck: [],
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+    } else {
+      await runTransaction(db, async (tx) => {
+        const rDoc = await tx.get(roomRef);
+        const data = rDoc.data();
+        const order = Array.isArray(data.turnOrder) ? data.turnOrder : [];
+        if (!order.includes(currentUser.uid) && order.length < 5) {
+          tx.update(roomRef, {
+            turnOrder: [...order, currentUser.uid],
+            updatedAt: serverTimestamp()
+          });
+        }
+      });
+    }
 
-  const playerRef = getPlayerRef(roomId, currentUser.uid);
-  const existingPlayer = await getDoc(playerRef);
-  if (!existingPlayer.exists()) {
-    await setDoc(playerRef, {
-      uid: currentUser.uid,
-      name,
-      coins: 8,
-      score: 0,
-      grid: Array(9).fill(null),
-      joinedAt: serverTimestamp()
-    });
-  } else {
-    await setDoc(playerRef, { name }, { merge: true });
-  }
+    const playerRef = getPlayerRef(roomId, currentUser.uid);
+    const existingPlayer = await getDoc(playerRef);
+    if (!existingPlayer.exists()) {
+      await setDoc(playerRef, {
+        uid: currentUser.uid,
+        name,
+        coins: 8,
+        score: 0,
+        grid: Array(9).fill(null),
+        joinedAt: serverTimestamp()
+      });
+    } else {
+      await setDoc(playerRef, { name }, { merge: true });
+    }
 
-  subscribeToRoom(roomId);
+    subscribeToRoom(roomId);
+  } catch (err) {
+    console.error("Failed to create/join room:", err);
+    alert(`Room error: ${err.code || err.message}`);
+  }
 }
 
 function subscribeToRoom(roomId) {
@@ -211,27 +223,37 @@ function subscribeToRoom(roomId) {
 
   let playersMap = {};
 
-  const roomUnsub = onSnapshot(getRoomRef(roomId), (snap) => {
-    if (!snap.exists()) return;
-    latestRoom = { id: snap.id, ...snap.data() };
-    render(latestRoom, playersMap);
-  });
+  const roomUnsub = onSnapshot(
+    getRoomRef(roomId),
+    (snap) => {
+      if (!snap.exists()) return;
+      latestRoom = { id: snap.id, ...snap.data() };
+      render(latestRoom, playersMap);
+    },
+    (err) => {
+      console.error("Room listener error:", err);
+      el.roomInfo.textContent = `Room sync error: ${err.code || err.message}`;
+    }
+  );
 
-  // Listen to players collection in the room
-  import("firebase/firestore").then(({ collection }) => {
-    const playersUnsub = onSnapshot(collection(db, "rooms", roomId, "players"), (qs) => {
+  const playersUnsub = onSnapshot(
+    collection(db, "rooms", roomId, "players"),
+    (qs) => {
       playersMap = {};
       qs.forEach((d) => {
         playersMap[d.id] = d.data();
       });
       if (latestRoom) render(latestRoom, playersMap);
-    });
+    },
+    (err) => {
+      console.error("Players listener error:", err);
+    }
+  );
 
-    unsubscribeRoom = () => {
-      roomUnsub();
-      playersUnsub();
-    };
-  });
+  unsubscribeRoom = () => {
+    roomUnsub();
+    playersUnsub();
+  };
 }
 
 el.createRoomBtn.addEventListener("click", () => joinOrCreateRoom(true));
@@ -240,28 +262,33 @@ el.joinRoomBtn.addEventListener("click", () => joinOrCreateRoom(false));
 el.startGameBtn.addEventListener("click", async () => {
   if (!currentRoomId || !latestRoom || !currentUser) return;
   if (latestRoom.hostUid !== currentUser.uid) {
-    return alert("Only the room host can start or reset the match.");
+    alert("Only the room host can start or reset the match.");
+    return;
   }
 
-  const roomRef = getRoomRef(currentRoomId);
-  const order = latestRoom.turnOrder || [currentUser.uid];
-  const initState = createInitialGameState(order);
+  try {
+    const roomRef = getRoomRef(currentRoomId);
+    const order = latestRoom.turnOrder || [currentUser.uid];
+    const initState = createInitialGameState(order);
 
-  await setDoc(roomRef, { ...latestRoom, ...initState }, { merge: true });
+    await setDoc(roomRef, { ...latestRoom, ...initState }, { merge: true });
 
-  // Reset all player grids/coins/scores
-  for (const uid of order) {
-    await setDoc(
-      getPlayerRef(currentRoomId, uid),
-      {
-        coins: 8,
-        score: 0,
-        grid: Array(9).fill(null)
-      },
-      { merge: true }
-    );
+    for (const uid of order) {
+      await setDoc(
+        getPlayerRef(currentRoomId, uid),
+        {
+          coins: 8,
+          score: 0,
+          grid: Array(9).fill(null)
+        },
+        { merge: true }
+      );
+    }
+    selectedDraft = null;
+  } catch (err) {
+    console.error("Failed to start game:", err);
+    alert(`Start game error: ${err.code || err.message}`);
   }
-  selectedDraft = null;
 });
 
 async function handlePlaceSelectedCard(cellIndex) {
@@ -296,7 +323,6 @@ async function handlePlaceSelectedCard(cellIndex) {
       const currentCoins = Number(player.coins || 0);
       if (currentCoins < cost) throw new Error("Not enough coins.");
 
-      // Pay cost, place card, apply immediate coin gain, refill market
       marketList.splice(index, 1);
       if (deckList.length > 0) {
         marketList.push(deckList.shift());
@@ -312,7 +338,6 @@ async function handlePlaceSelectedCard(cellIndex) {
         score: newScore
       });
 
-      // Advance turn index; increment turn counter after full round
       const nextIndex = (room.activeIndex + 1) % room.turnOrder.length;
       const wrappedRound = nextIndex === 0;
       const nextTurn = wrappedRound ? room.turn + 1 : room.turn;
