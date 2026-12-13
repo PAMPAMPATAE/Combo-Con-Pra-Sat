@@ -273,17 +273,20 @@ el.startGameBtn.addEventListener("click", async () => {
 
     await setDoc(roomRef, { ...latestRoom, ...initState }, { merge: true });
 
-    for (const uid of order) {
-      await setDoc(
-        getPlayerRef(currentRoomId, uid),
-        {
-          coins: 8,
-          score: 0,
-          grid: Array(9).fill(null)
-        },
-        { merge: true }
-      );
-    }
+    await Promise.all(
+      order.map((uid) =>
+        setDoc(
+          getPlayerRef(currentRoomId, uid),
+          {
+            coins: 8,
+            score: 0,
+            grid: Array(9).fill(null)
+          },
+          { merge: true }
+        )
+      )
+    );
+
     selectedDraft = null;
   } catch (err) {
     console.error("Failed to start game:", err);
